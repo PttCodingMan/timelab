@@ -118,3 +118,7 @@ gh api -X POST repos/PttCodingMan/timelab/pages -f build_type=workflow
 ---
 
 其他踩過的坑、Pages 的已知限制、設計取捨都在 **[docs/notes.md](docs/notes.md)**。
+
+## 授權
+
+[MIT](LICENSE)
