@@ -113,13 +113,18 @@ const LAMPS = [
 // 數字那一排佔掉畫面 0.29–0.71 的高度，街景全部安排在這條帶的外面 —— 燈號擺進帶內
 // 的第一版把紅光綠光直接染進「2」的筆畫裡，看起來是筆畫髒了，不是窗外有燈
 const LANE_Y = 0.86;              // 車道在畫面多低
-const SIG_X = 0.12, SIG_Y = 0.10; // 號誌燈掛在上方：紅燈在上、綠燈在下，亮的那顆會換位置
-const SIG_D = 0.075;              // 紅綠兩顆的間距（乘畫布高）
+const SIG_X = 0.12, SIG_Y = 0.10; // 號誌燈掛在上方：紅、黃、綠由上往下，亮的那顆會換位置
+const SIG_D = 0.075;              // 紅綠兩顆的間距（乘畫布高），黃燈在正中間
 const SIG_R = 0.020;              // 一顆燈的半徑（乘短邊）
-const SIG_CYC = 30, SIG_GO = 16;  // 一輪三十秒，第 16 秒轉綠 —— 紅燈那段整條街是靜止的
+// 號誌跟著這一分鐘走：整分轉綠，:37 黃、:40 紅並開始倒數。倒數歸零就是換分，
+// 所以等紅燈的車開走、舊字被霧收掉，是同一件事
+const T_YEL = 37, T_RED = 40;
 const CAR_T = 3.6;                // 一台車橫越畫面
-// [發車秒, 方向]。三台都排在綠燈放行之後，順便讓每分鐘前半靜止（省電，也保住縮圖）
-const CARS = [[16.6, 1], [20.1, -1], [23.4, 1]];
+// [發車秒, 方向]。縮圖的快門在第 5.6–6.2 秒，這裡的車都要避開 5.0–6.8 那一段
+const CARS = [[1.2, -1], [14.6, 1], [22.1, -1], [30.4, 1]];
+// 等紅燈的那一台：T_STOP 秒開進來、煞在 STOP_X，倒數歸零才走。
+// 停在號誌下方的右邊一點，車燈落在數字帶之外
+const T_STOP = 44, STOP_T = 3.2, STOP_X = 0.30, GO_T = 4.2;
 // 迎面的頭燈、走遠的尾燈。頭燈刻意用冷白：下緣的白紗本來就是暖白（VEIL_LO），
 // 暖白的車燈疊上去等於隱形 —— 第一版的 255,238,208 在畫面上完全看不出有車開過
 const CAR_HEAD = '196,228,255', CAR_TAIL = '255,110,86';
@@ -483,34 +488,69 @@ function paintBg(){
 // ── 街景：紅綠燈與偶爾開過去的車 ──────────────────────────────────
 // 每幀重畫，但只畫幾團光。rk/ak 是給兩份用的：清楚那一份小而亮（擦乾淨的地方才看得到），
 // 霧裡那一份大而淡 —— 霧本來就把光攤開了，所以不必真的再 blur 一次
-function street(g, rk, ak){
+function street(g, rk, ak, fog){
   const R = Math.min(MW, MH), sr = SIG_R*R, s = (Date.now()/1000) % 60;
-  const go = s % SIG_CYC >= SIG_GO;
+  const n = s >= T_RED ? 0 : s >= T_YEL ? 1 : 2;     // 0 紅、1 黃、2 綠
   // 燈號要小、要淡。第一版給 2.6sr、0.8a 的結果是天上掛著一顆比數字還搶眼的綠球
-  lamp(g, SIG_X*MW, (SIG_Y + (go ? SIG_D : 0))*MH, sr*1.3*rk,
-       go ? '120,225,165' : '255,90,66', 0.55*ak);
+  lamp(g, SIG_X*MW, (SIG_Y + SIG_D*n/2)*MH, sr*1.3*rk,
+       ['255,90,66', '255,190,80', '120,225,165'][n], 0.55*ak);
+  if(!n) countdown(g, Math.ceil(60 - s), sr, fog);
   for(const c of CARS){
     const u = (s - c[0])/CAR_T;
-    if(u < 0 || u > 1) continue;
     // 起點終點都在畫面外一截，車是「開進來又開出去」，不是憑空出現
-    const x = (c[1] > 0 ? -0.12 + 1.24*u : 1.12 - 1.24*u)*MW;
-    const col = c[1] > 0 ? CAR_HEAD : CAR_TAIL;
-    // 拉長、後面拖兩團更淡的：隔著霧看會動的東西是沿行進方向的一抹，不是一顆球。
-    // 下緣的白紗最厚（VEIL_LO .80），所以領頭那團還是得夠亮才透得出來
-    g.save();
-    g.translate(x, LANE_Y*MH); g.scale(2.6, 1);
-    for(let i=0;i<3;i++)
-      lamp(g, -c[1]*i*sr*0.8, 0, sr*(1.9 - i*0.35)*rk, col, (0.62 - i*0.18)*ak);
-    g.restore();
+    if(u >= 0 && u <= 1) car(g, c[1] > 0 ? -0.12 + 1.24*u : 1.12 - 1.24*u, c[1], sr, rk, ak);
+  }
+  if(s >= T_STOP){                                   // 開進來、煞停（減速到零）
+    const u = 1 - Math.min(1, (s - T_STOP)/STOP_T);
+    car(g, STOP_X - (STOP_X + 0.12)*u*u, 1, sr, rk, ak);
+  }else if(s <= GO_T){                               // 轉綠起步（從零加速）
+    const u = s/GO_T;
+    car(g, STOP_X + (1.12 - STOP_X)*u*u, 1, sr, rk, ak);
   }
 }
 
-// 街上真的有東西在動才要重貼三張全螢幕。紅燈那十六秒畫面照舊完全靜止。
-// 車進出的判斷各放寬一點：離場那一幀也要重畫一次，不然最後的位置會留在畫面上
-let wasGo = -1;
+function car(g, x, dir, sr, rk, ak){
+  const col = dir > 0 ? CAR_HEAD : CAR_TAIL;
+  // 拉長、後面拖兩團更淡的：隔著霧看會動的東西是沿行進方向的一抹，不是一顆球。
+  // 下緣的白紗最厚（VEIL_LO .80），所以領頭那團還是得夠亮才透得出來
+  g.save();
+  g.translate(x*MW, LANE_Y*MH); g.scale(2.6, 1);
+  for(let i=0;i<3;i++)
+    lamp(g, -dir*i*sr*0.8, 0, sr*(1.9 - i*0.35)*rk, col, (0.62 - i*0.18)*ak);
+  g.restore();
+}
+
+// 倒數秒數。七段自己畫，不靠字型 —— 每台機器字型不同，縮圖會跟著變。
+// 霧裡那份是淡而粗的紅字；用手指把那一角擦開，才露得出銳利的燈管
+const LED = ['abcdef','bc','abged','abgcd','fgbc','afgcd','afgedc','abc','abcdefg','abcfgd'];
+const LED_P = { a:[0,0,1,0], b:[1,0,1,1], c:[1,1,1,2], d:[0,2,1,2], e:[0,1,0,2], f:[0,0,0,1], g:[0,1,1,1] };
+function countdown(g, n, sr, fog){
+  const w = sr*1.25, x0 = SIG_X*MW + sr*2.6, y0 = SIG_Y*MH - w;
+  g.save();
+  g.lineCap = 'round';
+  // 霧裡那份用三層由粗到細的淡線疊出散射，不真的 blur
+  for(const [lw, a] of fog ? [[1.0,.10],[.62,.14],[.30,.22]] : [[.60,.16],[.22,.95]]){
+    g.strokeStyle = 'rgba(255,96,70,' + a + ')'; g.lineWidth = w*lw;
+    g.beginPath();
+    [...String(n).padStart(2, '0')].forEach((c, i) => {
+      for(const k of LED[c]){
+        const p = LED_P[k], x = x0 + i*w*1.75;
+        g.moveTo(x + p[0]*w, y0 + p[1]*w); g.lineTo(x + p[2]*w, y0 + p[3]*w);
+      }
+    });
+    g.stroke();
+  }
+  g.restore();
+}
+
+// 街上真的有東西在動才要重貼三張全螢幕。車進出的判斷各放寬一點：
+// 離場那一幀也要重畫一次，不然最後的位置會留在畫面上
+let wasSig = -1;
 function streetMoves(){
-  const s = (Date.now()/1000) % 60, go = s % SIG_CYC >= SIG_GO ? 1 : 0;
-  if(go !== wasGo){ wasGo = go; return true; }
+  const s = (Date.now()/1000) % 60;
+  const sig = s >= T_RED ? Math.floor(s) : s >= T_YEL ? 1 : 0;   // 紅燈每秒跳一次數字
+  if(sig !== wasSig){ wasSig = sig; return true; }
+  if(s < GO_T + 0.2 || (s >= T_STOP && s < T_STOP + STOP_T + 0.2)) return true;
   return CARS.some(c => { const u = (s - c[0])/CAR_T; return u > -0.05 && u < 1.05; });
 }
 
@@ -798,7 +838,7 @@ function render(){
   s.globalCompositeOperation = 'source-over';
   s.clearRect(0, 0, MW, MH);
   s.drawImage(bgFog.e, 0, 0);
-  street(s, 2.2, 0.75);  // 白紗已經烘進 bgFog 了，這一份疊在上面，所以 alpha 要自己壓低
+  street(s, 2.2, 0.75, true);  // 白紗已經烘進 bgFog 了，這一份疊在上面，所以 alpha 要自己壓低
   // 爬回的兩步之間做線性補間：copy 先放 (1-k) 的上一步，lighter 把 k 的這一步加上去。
   // 兩係數和為 1，α 是凸組合不會爆 1；每幀只動一小截，2.5 秒一階的樓梯就消失了
   let msk = mask;
