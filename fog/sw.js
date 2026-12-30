@@ -1,5 +1,5 @@
 // 霧玻璃時鐘 service worker
-const VERSION = 'fog-v1';
+const VERSION = 'fog-v2';
 const SHELL = [
   './',
   './index.html',
