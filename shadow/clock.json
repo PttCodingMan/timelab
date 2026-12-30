@@ -1,0 +1,20 @@
+{
+  "id": "shadow",
+  "name": "影子時鐘",
+  "tagline": "一堆看似亂擺的積木，影子卻是現在幾點；燈滑到另一邊，同一堆積木照出下一分鐘",
+  "name_en": "Shadow Clock",
+  "tagline_en": "A scatter of blocks whose shadow tells the time. Slide the lamp, and the same blocks cast the next minute.",
+  "created": "2026-12-30",
+  "tags": [
+    "shadow",
+    "canvas",
+    "pwa"
+  ],
+  "accent": "#e6b368",
+  "shot": {
+    "width": 1200,
+    "height": 750,
+    "freeze": "2026-12-30T12:34:05+08:00",
+    "settle": 1500
+  }
+}

@@ -1,0 +1,444 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<title>影子時鐘</title>
+<meta name="description" content="一堆看似亂擺的積木，燈一照，牆上的影子就是現在幾點；燈滑到另一邊，同一堆積木照出下一分鐘。 A scatter of blocks whose shadow tells the time. Slide the lamp and the same blocks cast the next minute.">
+<meta name="theme-color" content="#17110d">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Shadow">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="./manifest.webmanifest">
+<link rel="apple-touch-icon" href="./apple-touch-icon.png">
+<link rel="icon" href="./icon-192.png">
+<style>
+  :root{ --ink:#17110d; --text:#ecd9ba; --line:#6b5540; }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%;background:var(--ink);overflow:hidden;overscroll-behavior:none}
+  body{
+    font-family:-apple-system,BlinkMacSystemFont,'Helvetica Neue',Helvetica,Arial,sans-serif;
+    color:var(--text);
+    -webkit-font-smoothing:antialiased;
+    -webkit-tap-highlight-color:transparent;
+  }
+  #stage{position:fixed;inset:0;background:var(--ink)}
+  /* touch-action:none —— 拖曳是在搬燈，不是要捲頁面 */
+  canvas{display:block;width:100%;height:100%;touch-action:none;cursor:ew-resize}
+
+  #ctrl{
+    position:fixed; right:max(16px, env(safe-area-inset-right));
+    bottom:max(16px, env(safe-area-inset-bottom));
+    display:flex; gap:8px;
+    transition:opacity 1.2s ease;
+  }
+  button{
+    font:inherit; font-size:12px; letter-spacing:.08em;
+    color:var(--text); background:transparent; border:1px solid var(--line);
+    padding:8px 12px; border-radius:2px; cursor:pointer; touch-action:manipulation;
+  }
+  button:hover{ background:var(--line); }
+  button:focus-visible{ outline:2px solid var(--text); outline-offset:2px; }
+  button[aria-pressed="true"]{ border-color:var(--text); }
+  button[hidden]{ display:none; }
+  body.rest #ctrl{ opacity:0; pointer-events:none; }
+  /* ?embed=1 — 在展示頁的 iframe 裡預覽時只留錶面 */
+  body.embed #ctrl{ display:none; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <canvas id="c"></canvas>
+</div>
+<div id="ctrl">
+  <button id="bInstall" hidden>安裝</button>
+  <button id="bWake" aria-pressed="false">防休眠</button>
+  <button id="bFull">全螢幕</button>
+  <button id="bLang">EN</button>
+</div>
+
+<script>
+(() => {
+'use strict';
+
+// ── 語言 ────────────────────────────────────────────────────────
+const EN = { _title:'Shadow Clock', bInstall:'Install', bWake:'Stay awake', bFull:'Fullscreen' };
+const LANG_EN = (localStorage.getItem('clocklab.lang')
+              || (navigator.language.startsWith('zh') ? 'zh' : 'en')) === 'en';
+if(LANG_EN){
+  document.documentElement.lang = 'en';
+  document.title = EN._title;
+  for(const [k, s] of Object.entries(EN)) document.getElementById(k)?.replaceChildren(s);
+}
+{
+  const b = document.getElementById('bLang');
+  b.textContent = LANG_EN ? '中' : 'EN';
+  b.onclick = () => { localStorage.setItem('clocklab.lang', LANG_EN ? 'zh' : 'en'); location.reload(); };
+}
+
+const cv = document.getElementById('c');
+const ctx = cv.getContext('2d');
+
+// ── 為什麼同一堆積木照得出兩個時間 ────────────────────────────────
+// 座標單位是「牆上一格」。牆在 z=0、桌面在 y=0，z 往觀眾這邊長，燈在 z=LZ。
+// 燈照過積木 P 落在牆上的 W 滿足 P = L + (W-L)*k，k 是積木離燈多遠（0 在燈上、1 貼牆）。
+//
+// 兩個燈位只差水平距離 LD，所以同一塊積木的兩個影子一定落在同一列，只差左右：
+//     a - b = LD*(1-k)/k      a：燈在左時的影子、b：燈在右時的影子
+// 倒過來，任選同一列的 a 和 b（a 在右邊），就有唯一一個 k 讓積木同時滿足兩邊。
+// 0–9 的字形每一列都至少有一格，所以任何兩個數字都湊得起來 —— 不必碰運氣。
+//
+// 於是桌上永遠是「這一分鐘＋下一分鐘」：換分只搬燈、不動積木。
+// 換完之後積木再沿著光線滑到新位置，為下下一分鐘備料；沿光線滑，牆上的影子不會動。
+const FONT = {
+  0:['.###.','#...#','#...#','#...#','#...#','#...#','.###.'],
+  1:['..#..','.##..','..#..','..#..','..#..','..#..','.###.'],
+  2:['.###.','#...#','....#','...#.','..#..','.#...','#####'],
+  3:['####.','....#','....#','.###.','....#','....#','####.'],
+  4:['#...#','#...#','#...#','#####','....#','....#','....#'],
+  5:['#####','#....','#....','####.','....#','....#','####.'],
+  6:['.###.','#....','#....','####.','#...#','#...#','.###.'],
+  7:['#####','....#','...#.','...#.','..#..','..#..','..#..'],
+  8:['.###.','#...#','#...#','.###.','#...#','#...#','.###.'],
+  9:['.###.','#...#','#...#','.####','....#','....#','.###.'],
+};
+const ROWS = 7, COLS = 5;
+const CELLS = {};
+for(const d in FONT) CELLS[d] = FONT[d].map(r => [...r].flatMap((c, i) => c === '#' ? [i] : []));
+
+// ── 幾何 ────────────────────────────────────────────────────────
+const LZ = 24, LY = 1.4;   // 燈放得很低：影子往上投，積木才會待在字的下面、不擋字
+const LD = 3;              // 兩個燈位的距離
+const SH = 7;              // 兩個燈位的影子整排差幾格。一定要大於 COLS-1，不然 a-b 可能是 0
+                           // 或負的 —— 那塊積木得貼在牆上、甚至跑到牆後面
+const CZ = 80;             // 眼睛離牆多遠。拉遠＝長鏡頭，靠近眼睛的積木才不會大到擋字
+const TILE = 1.06;         // 影子比一格大一點，相鄰兩格才接得起來
+const THICK = 0.45;        // 積木厚度（乘邊長）。太厚的話側面也投影，靠邊的筆畫會變胖
+
+// ── 一分鐘的節奏（秒）────────────────────────────────────────────
+const T_SWING = 2.8;       // 換分：燈滑到另一邊
+const T_MOVE0 = 18, T_MOVE1 = 40;   // 這段時間積木輪流換位子
+const T_SLIDE = 5;         // 單一塊滑多久
+const LIFT = 1.5;          // 燈滑過去時順便抬高。每塊深度不同，影子就散得不一樣遠
+
+const PAINT = [[186,72,48],[214,158,62],[70,112,112],[226,205,168],[128,88,62]];
+const RM = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+const p2 = n => String(n).padStart(2, '0');
+const lerp = (a, b, t) => a + (b - a)*t;
+const clamp = t => t < 0 ? 0 : t > 1 ? 1 : t;
+const ease = t => { t = clamp(t); return t*t*t*(t*(6*t - 15) + 10); };
+function hash(a, b, c, d){
+  let h = Math.imul(a, 374761393) ^ Math.imul(b + 11, 668265263) ^ Math.imul(c + 101, 2147483647) ^ Math.imul(d + 7, 1274126177);
+  h = Math.imul(h ^ h >>> 15, 2246822519); h = Math.imul(h ^ h >>> 13, 3266489917);
+  return ((h ^ h >>> 16) >>> 0) / 4294967296;
+}
+
+// ── 版面 ────────────────────────────────────────────────────────
+let dpr = 1, VW = 0, VH = 0, sc = 1, ox = 0, oy = 0, CY = 16, base = 9, tall = false;
+let slots = [];            // 四位數字左上角在牆上的位置（字的中心是 x=0）
+let bits = [];             // 所有積木：{d: 第幾位（4=冒號）, r: 列, i: 第幾塊}
+
+function layout(){
+  dpr = Math.min(devicePixelRatio || 1, 2);
+  VW = cv.clientWidth; VH = cv.clientHeight;
+  cv.width = Math.round(VW*dpr); cv.height = Math.round(VH*dpr);
+  tall = VH > VW*1.1;                 // 直式疊成兩行，不然字會縮到只剩一條
+  base = tall ? 14 : 9;
+  CY = tall ? 28 : 16;
+  slots = tall ? [[-5.5, base+9], [.5, base+9], [-5.5, base], [.5, base]]
+               : [[-13, base], [-7, base], [2, base], [8, base]];
+  // 取景：左右要留給兩個燈位的位移，上下從燈座到字頂
+  const top = base + (tall ? 16 : ROWS) + 3, bot = tall ? -13 : -8;
+  const wide = (tall ? 11 : 26) + SH + (tall ? 3.5 : 6);
+  sc = Math.min(cv.width/wide, cv.height/(top - bot));
+  ox = cv.width/2; oy = cv.height/2 + (top + bot)/2*sc;
+
+  bits = [];
+  for(let d = 0; d < 4; d++) for(let r = 0; r < ROWS; r++)
+    // 每一列固定 COLS 塊：不管下一個數字這一列要幾格，永遠夠用，積木不必增減。
+    // 用不到的跟別塊疊在同一點上，看不出來
+    for(let i = 0; i < COLS; i++) bits.push({ d, r, i });
+  if(!tall) for(const r of [2, 4]) bits.push({ d: 4, r, i: 0 });
+  bits.forEach((b, n) => {
+    b.c = PAINT[Math.floor(hash(n, 3, 1, 4)*PAINT.length)];
+    b.roll = (hash(n, 5, 9, 2) - .5)*.16;
+    b.delay = hash(n, 8, 6, 7);
+  });
+  dirty = true;
+}
+
+// ── 第 m 分鐘（epoch 分鐘數）─────────────────────────────────────
+// 全部由 m 算出來、不留狀態：跳分、休眠醒來、縮圖都自動是對的
+const timeOf = m => { const t = new Date(m*60000); return p2(t.getHours()) + p2(t.getMinutes()); };
+const sideOf = m => m % 2 ? 1 : -1;            // 這一分鐘燈在右（1）還是左（-1）
+const memo = new Map();
+function columns(m){                           // 每塊積木在第 m 分鐘負責哪一格
+  const key = m + (tall ? 't' : 'w');
+  let out = memo.get(key);
+  if(out) return out;
+  const s = timeOf(m);
+  out = bits.map(b => {
+    if(b.d === 4) return 0;
+    const cs = CELLS[s[b.d]][b.r];
+    // 先洗牌，前幾塊把每一格都站滿，剩下的隨便站
+    const order = [0,1,2,3,4].sort((x, y) => hash(m, b.d, b.r, x) - hash(m, b.d, b.r, y));
+    const n = order.indexOf(b.i);
+    return cs[n < cs.length ? n : Math.floor(hash(m, b.d, b.r, b.i + 50)*cs.length)];
+  });
+  if(memo.size > 6) memo.clear();
+  memo.set(key, out);
+  return out;
+}
+
+// 這塊積木該落影的牆面座標。side 決定整排偏左還是偏右
+function wallAt(b, col, side){
+  const x = b.d === 4 ? 0 : slots[b.d][0] + col + .5;
+  const y = (b.d === 4 ? base : slots[b.d][1]) + ROWS - b.r - .5;
+  return [x - side*SH/2, y];
+}
+
+// 目前的場景：燈的位置＋每塊積木的位置
+function scene(now){
+  const m = Math.floor(now/60000), s = now/1000 - m*60, side = sideOf(m);
+  const cur = columns(m), was = columns(m - 1), nxt = columns(m + 1);
+  const u = RM ? 1 : ease(s/T_SWING);
+  const lamp = { x: lerp(-side, side, u)*LD/2 + hand, y: LY + LIFT*Math.sin(Math.PI*u), z: LZ };
+  const home = side*LD/2;
+  const list = bits.map((b, n) => {
+    const kOf = o => {                         // o：這塊在另一個燈位負責的那一格
+      const gap = SH + (cur[n] - o)*-side;     // 就是上面那條式子的 a-b
+      return LD/(LD + gap);
+    };
+    const t0 = T_MOVE0 + b.delay*(T_MOVE1 - T_MOVE0 - T_SLIDE);
+    const k = lerp(kOf(was[n]), kOf(nxt[n]), RM ? +(s >= T_MOVE0) : ease((s - t0)/T_SLIDE));
+    const [wx, wy] = wallAt(b, cur[n], side);
+    return { x: lerp(home, wx, k), y: lerp(LY, wy, k), z: LZ*(1 - k), k, b };
+  });
+  return { m, s, lamp, list, side,
+           swinging: !RM && s < T_SWING,
+           moving: !RM && s >= T_MOVE0 && s <= T_MOVE1 };
+}
+
+// ── 讀牆 ────────────────────────────────────────────────────────
+// 回報的時間不是「應該是幾點」，是真的把每塊積木投影到牆上再認字。
+// 幾何算錯的話這裡會讀出 '?'，tools/simulate.js 就會擋下來
+function cast(L, x, y, z){
+  const q = L.z/(L.z - z);
+  return [L.x + (x - L.x)*q, L.y + (y - L.y)*q];
+}
+function readWall(sn){
+  const hit = new Set(), L = { x: sn.side*LD/2, y: LY, z: LZ };   // 手搬燈不算數
+  for(const p of sn.list){
+    if(p.b.d === 4) continue;
+    const [wx, wy] = cast(L, p.x, p.y, p.z), o = slots[p.b.d];
+    const cx = wx + sn.side*SH/2 - o[0] - .5, cy = o[1] + ROWS - .5 - wy;
+    if(Math.abs(cx - Math.round(cx)) > .05 || Math.abs(cy - Math.round(cy)) > .05) continue;
+    hit.add(p.b.d + ':' + Math.round(cy) + ':' + Math.round(cx));
+  }
+  return [0,1,2,3].map(d => {
+    const seen = FONT[0].map((_, r) => [0,1,2,3,4].map(c => hit.has(d+':'+r+':'+c) ? '#' : '.').join('')).join('/');
+    return Object.keys(FONT).find(k => FONT[k].join('/') === seen) || '?';
+  }).join('');
+}
+
+// ── 畫 ──────────────────────────────────────────────────────────
+// 眼睛看到的畫面座標：以牆面為底片
+function eye(x, y, z){
+  const q = CZ/(CZ - z);
+  return [ox + x*q*sc, oy - (CY + (y - CY)*q)*sc];
+}
+function corners(p){
+  const h = TILE*p.k/2, t = h*THICK, c = Math.cos(p.b.roll), s = Math.sin(p.b.roll), out = [];
+  for(const dz of [t, -t]) for(const [a, b] of [[-h,-h],[h,-h],[h,h],[-h,h]])
+    out.push([p.x + a*c - b*s, p.y + a*s + b*c, p.z + dz]);
+  return out;
+}
+function hull(pts){
+  pts.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const half = src => { const h = [];
+    for(const p of src){
+      while(h.length > 1){
+        const a = h[h.length-2], b = h[h.length-1];
+        if((b[0]-a[0])*(p[1]-a[1]) - (b[1]-a[1])*(p[0]-a[0]) > 0) break;
+        h.pop();
+      }
+      h.push(p);
+    }
+    h.pop(); return h; };
+  return half(pts).concat(half([...pts].reverse()));
+}
+function poly(pts){
+  pts.forEach((p, i) => i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]));
+  ctx.closePath();
+}
+
+const FACES = [[0,1,2,3],[3,2,6,7],[1,5,6,2],[4,0,3,7],[4,5,1,0]];   // 前、上、右、左、下
+const SHADE = [1, .72, .5, .5, .34];
+
+function render(sn){
+  const L = sn.lamp, W = cv.width, H = cv.height;
+  const horizon = eye(0, 0, 0)[1];
+
+  // 牆：光從燈的正前方散開
+  const c0 = eye(L.x*.6, base + (tall ? 5 : 1.5), 0), R = sc*(tall ? 25 : 29);
+  let g = ctx.createRadialGradient(c0[0], c0[1], 0, c0[0], c0[1], R);
+  g.addColorStop(0, '#f6dcae'); g.addColorStop(.35, '#e6c18c');
+  g.addColorStop(.7, '#a9804f'); g.addColorStop(1, '#4e3825');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, horizon + 1);
+
+  // 影子：所有積木的投影併成一條路徑一次填，重疊的地方才不會疊黑。
+  // 本體畫在畫面外，只留 shadowBlur 那一份 —— 這樣就有半影，又不必靠 ctx.filter（Safari 沒有）
+  ctx.save();
+  ctx.beginPath(); ctx.rect(0, 0, W, horizon); ctx.clip();
+  const off = W*2;
+  ctx.shadowColor = 'rgba(48,24,14,.86)';
+  ctx.shadowBlur = sc*.34; ctx.shadowOffsetX = off;
+  ctx.fillStyle = '#000';
+  ctx.beginPath();
+  for(const p of sn.list)
+    poly(hull(corners(p).map(v => { const w = cast(L, v[0], v[1], v[2]), e = eye(w[0], w[1], 0); return [e[0] - off, e[1]]; })));
+  ctx.fill();
+  ctx.restore();
+
+  // 桌面
+  const lp = eye(L.x, 0, L.z);
+  g = ctx.createRadialGradient(lp[0], lp[1], 0, lp[0], lp[1], sc*(tall ? 16 : 25));
+  g.addColorStop(0, '#a5683a'); g.addColorStop(.35, '#6d4227'); g.addColorStop(1, '#22150e');
+  ctx.fillStyle = g; ctx.fillRect(0, horizon, W, H - horizon);
+  g = ctx.createLinearGradient(0, horizon, 0, horizon + sc*.7);   // 牆腳的暗縫
+  g.addColorStop(0, 'rgba(20,10,5,.55)'); g.addColorStop(1, 'rgba(20,10,5,0)');
+  ctx.fillStyle = g; ctx.fillRect(0, horizon, W, sc*.7);
+
+  // 鐵絲。比燈泡細太多，影子全是半影、淡到看不見，所以牆上不畫
+  const order = [...sn.list].sort((a, b) => a.z - b.z);
+  ctx.lineWidth = Math.max(1, sc*.035);
+  ctx.strokeStyle = 'rgba(36,22,15,.5)';
+  ctx.beginPath();
+  for(const p of order){
+    const a = eye(p.x, p.y, p.z), b = eye(p.x, 0, p.z);
+    ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]);
+  }
+  ctx.stroke();
+
+  // 積木，遠的先畫
+  for(const p of order){
+    const q = corners(p).map(v => eye(v[0], v[1], v[2]));
+    FACES.forEach((f, i) => {
+      const a = q[f[0]], b = q[f[1]], c = q[f[2]];
+      if((b[0]-a[0])*(c[1]-a[1]) - (b[1]-a[1])*(c[0]-a[0]) >= 0) return;   // 背面
+      const v = SHADE[i]*(1.12 - .35*p.k);
+      ctx.fillStyle = 'rgb(' + p.b.c.map(n => Math.min(255, n*v) | 0).join(',') + ')';
+      ctx.beginPath(); poly(f.map(n => q[n])); ctx.fill();
+    });
+  }
+
+  // 軌道和燈。燈背對我們，只看得到燈罩的背面和漏出來的一圈光
+  const r0 = eye(-LD/2 - 2, 0, LZ), r1 = eye(LD/2 + 2, 0, LZ), b = eye(L.x, L.y, L.z), u = sc*1.43;
+  ctx.lineCap = 'round';
+  ctx.strokeStyle = '#1c110b'; ctx.lineWidth = u*.2;
+  ctx.beginPath(); ctx.moveTo(r0[0], r0[1]); ctx.lineTo(r1[0], r1[1]); ctx.stroke();
+  g = ctx.createRadialGradient(b[0], b[1], 0, b[0], b[1], u*2.4);
+  g.addColorStop(0, 'rgba(255,222,150,.9)'); g.addColorStop(.3, 'rgba(255,196,110,.34)'); g.addColorStop(1, 'rgba(255,180,90,0)');
+  ctx.fillStyle = g; ctx.fillRect(b[0] - u*2.4, b[1] - u*2.4, u*4.8, u*4.8);
+  ctx.lineWidth = u*.13;
+  ctx.beginPath(); ctx.moveTo(lp[0], lp[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
+  ctx.fillStyle = '#2a1a11';
+  ctx.beginPath(); ctx.arc(b[0], b[1], u*.52, 0, Math.PI*2); ctx.fill();
+  ctx.strokeStyle = '#ffdf9c'; ctx.lineWidth = u*.07;
+  ctx.beginPath(); ctx.arc(b[0], b[1], u*.52, 0, Math.PI*2); ctx.stroke();
+}
+
+// ── 主迴圈 ──────────────────────────────────────────────────────
+// runs 是 tools/simulate.js 要讀的名字：正在換分的那一輪
+const runs = [];
+let dirty = true, shown = -1, busy = false;
+let hand = 0, handTo = 0, held = false;        // 手把燈搬離原位多遠
+
+function frame(){
+  if(hand !== handTo){
+    hand += (handTo - hand)*.16;
+    if(Math.abs(hand - handTo) < .004) hand = handTo;
+    dirty = true;
+  }
+  const sn = scene(Date.now());
+  runs.length = 0; if(sn.swinging) runs.push(sn.m);
+  const live = sn.swinging || sn.moving;
+  if(live || busy || dirty || (shown !== sn.m && !sn.swinging)){   // busy：動完再補一幀定格
+    render(sn); dirty = false;
+    if(!sn.swinging && shown !== sn.m){ shown = sn.m; document.documentElement.dataset.shown = readWall(sn); }
+  }
+  busy = live;
+  requestAnimationFrame(frame);
+}
+
+// ── 互動：拖曳就是搬燈 ──────────────────────────────────────────
+// 影子會散掉；:40 之後把燈搬到另一個燈位，會提早看到下一分鐘。放手燈自己滑回去
+function grab(e){
+  const x = (e.clientX*dpr - ox)/sc/(CZ/(CZ - LZ));
+  const lim = LD/2 + 2;
+  handTo = Math.max(-lim, Math.min(lim, x)) - sideOf(Math.floor(Date.now()/60000))*LD/2;
+}
+cv.addEventListener('pointerdown', e => { held = true; cv.setPointerCapture?.(e.pointerId); grab(e); });
+cv.addEventListener('pointermove', e => { if(held) grab(e); });
+for(const ev of ['pointerup', 'pointercancel']) cv.addEventListener(ev, () => { held = false; handTo = 0; });
+
+// ── 控制 ────────────────────────────────────────────────────────
+const $ = id => document.getElementById(id);
+const bWake = $('bWake'), bFull = $('bFull'), bInstall = $('bInstall');
+
+bFull.onclick = () => {
+  if(document.fullscreenElement) document.exitFullscreen();
+  else $('stage').requestFullscreen?.();
+};
+
+let wl = null, keepAwake = false;
+async function setWake(on){
+  keepAwake = on;
+  bWake.setAttribute('aria-pressed', String(on));
+  try{
+    if(on && 'wakeLock' in navigator){ wl = await navigator.wakeLock.request('screen'); }
+    else if(wl){ await wl.release(); wl = null; }
+  }catch(_){}
+}
+bWake.onclick = () => setWake(!keepAwake);
+document.addEventListener('visibilitychange', () => {
+  if(keepAwake && document.visibilityState === 'visible') setWake(true);
+});
+
+let deferred = null;
+addEventListener('beforeinstallprompt', e => { e.preventDefault(); deferred = e; bInstall.hidden = false; });
+bInstall.onclick = async () => {
+  if(!deferred) return;
+  deferred.prompt(); await deferred.userChoice;
+  deferred = null; bInstall.hidden = true;
+};
+addEventListener('appinstalled', () => { bInstall.hidden = true; });
+
+let restTimer = null;
+function wake(){
+  document.body.classList.remove('rest');
+  clearTimeout(restTimer);
+  restTimer = setTimeout(() => document.body.classList.add('rest'), 3000);
+}
+['pointermove','pointerdown','keydown','touchstart'].forEach(ev => addEventListener(ev, wake, {passive:true}));
+wake();
+
+let rz = null;
+addEventListener('resize', () => { clearTimeout(rz); rz = setTimeout(layout, 150); });
+
+// 被展示頁 iframe 嵌入時不註冊 sw、不留控制列
+const EMBED = new URLSearchParams(location.search).has('embed');
+if(EMBED) document.body.classList.add('embed');
+
+if(!EMBED && 'serviceWorker' in navigator && location.protocol.startsWith('http')){
+  addEventListener('load', () => navigator.serviceWorker.register('./sw.js').catch(()=>{}));
+}
+
+layout();
+requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
