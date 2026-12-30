@@ -122,7 +122,7 @@ const T_MOVE0 = 18, T_MOVE1 = 40;   // 這段時間積木輪流換位子
 const T_SLIDE = 5;         // 單一塊滑多久
 const LIFT = 1.5;          // 燈滑過去時順便抬高。每塊深度不同，影子就散得不一樣遠
 
-const PAINT = [[186,72,48],[214,158,62],[70,112,112],[226,205,168],[128,88,62]];
+const PAINT = [[184,66,42],[216,156,54],[58,108,108],[228,206,166],[142,94,58]];
 const RM = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 const p2 = n => String(n).padStart(2, '0');
@@ -162,10 +162,12 @@ function layout(){
     for(let i = 0; i < COLS; i++) bits.push({ d, r, i });
   if(!tall) for(const r of [2, 4]) bits.push({ d: 4, r, i: 0 });
   bits.forEach((b, n) => {
-    b.c = PAINT[Math.floor(hash(n, 3, 1, 4)*PAINT.length)];
+    const c = Math.floor(hash(n, 3, 1, 4)*PAINT.length);
+    b.c = PAINT[c]; b.skin = c*3 + Math.floor(hash(n, 2, 7, 3)*3);
     b.roll = (hash(n, 5, 9, 2) - .5)*.16;
     b.delay = hash(n, 8, 6, 7);
   });
+  bake();
   dirty = true;
 }
 
@@ -274,80 +276,277 @@ function poly(pts){
   ctx.closePath();
 }
 
-const FACES = [[0,1,2,3],[3,2,6,7],[1,5,6,2],[4,0,3,7],[4,5,1,0]];   // 前、上、右、左、下
-const SHADE = [1, .72, .5, .5, .34];
+const FACES = [[3,2,6,7],[1,5,6,2],[4,0,3,7],[4,5,1,0]];   // 上、右、左、下（正面另外貼木紋）
+
+// 離屏畫布。tools/simulate.js 的假 DOM 開不出來，開不出來就整條繪圖路徑跳過
+function mk(w, h){
+  const e = document.createElement('canvas');
+  if(!e.getContext) return null;
+  e.width = Math.max(1, Math.round(w)); e.height = Math.max(1, Math.round(h));
+  return { e, g: e.getContext('2d'), w: e.width, h: e.height };
+}
+let back = null, backKey = '', wallTex = null, deskTex = null, mask = null, skins = null, plaster = null;
+
+// 首尾相接的平滑雜訊，n 是一張裡有幾格
+function noise(x, y, n, seed){
+  const xi = Math.floor(x*n), yi = Math.floor(y*n), f = t => t*t*(3 - 2*t);
+  const u = f(x*n - xi), v = f(y*n - yi), at = (a, b) => hash((a + n) % n, (b + n) % n, seed, n);
+  return lerp(lerp(at(xi, yi), at(xi+1, yi), u), lerp(at(xi, yi+1), at(xi+1, yi+1), u), v);
+}
+
+// 灰泥：先做高度場，再用鄰格高低差當受光。只撒亮度雜點會像電視雪花，不像牆
+function makePlaster(){
+  const N = 384, c = mk(N, N); if(!c) return null;
+  const ht = new Float32Array(N*N);
+  for(let y = 0; y < N; y++) for(let x = 0; x < N; x++){
+    const u = x/N, v = y/N;
+    ht[y*N + x] = noise(u, v, 5, 1)*5 + noise(u, v, 17, 2)*2.6 + noise(u, v, 61, 3)*1.1 + noise(u, v, 170, 4)*.55;
+  }
+  const im = c.g.createImageData(N, N), d = im.data;
+  for(let y = 0; y < N; y++) for(let x = 0; x < N; x++){
+    const h = ht[y*N + x], up = ht[((y + N - 1) % N)*N + x], lf = ht[y*N + (x + N - 1) % N];
+    const e = (up - h)*150 + (lf - h)*60 + (h - 4.6)*7, i = (y*N + x)*4;   // 光從下面來
+    d[i] = d[i+1] = d[i+2] = e > 0 ? 255 : 30; d[i+3] = Math.min(26, Math.abs(e)*.55);
+  }
+  c.g.putImageData(im, 0, 0);
+  return c;
+}
+
+// 積木正面。每個顏色三張：漆底、木紋、磨到露出木頭的邊角、倒角的亮邊
+function makeSkins(){
+  const N = 72, out = [];
+  for(let c = 0; c < PAINT.length; c++) for(let v = 0; v < 3; v++){
+    const s = mk(N, N); if(!s) return null;
+    const g = s.g, R = n => hash(c, v, n, 77), [r, gg, b] = PAINT[c];
+    g.fillStyle = `rgb(${r},${gg},${b})`; g.fillRect(0, 0, N, N);
+    for(let i = 0; i < 26; i++){                        // 木紋
+      const y = R(i)*N, a = .05 + R(i + 40)*.13, w = (R(i + 80) - .5)*9;
+      g.strokeStyle = R(i + 120) > .45 ? `rgba(38,18,8,${a})` : `rgba(255,236,200,${a})`;
+      g.lineWidth = .6 + R(i + 160)*1.8;
+      g.beginPath(); g.moveTo(-2, y); g.bezierCurveTo(N*.3, y + w, N*.6, y - w, N + 2, y + w*.4); g.stroke();
+    }
+    for(let i = 0; i < 34; i++){                        // 磨損集中在四邊
+      const t = R(i + 200)*N, e = Math.floor(R(i + 240)*4), q = R(i + 280)*4.5, l = 2 + R(i + 320)*9;
+      g.fillStyle = `rgba(226,188,132,${.25 + R(i + 360)*.5})`;
+      if(e === 0) g.fillRect(t, 0, l, q); else if(e === 1) g.fillRect(t, N - q, l, q);
+      else if(e === 2) g.fillRect(0, t, q, l); else g.fillRect(N - q, t, q, l);
+    }
+    const B = 5;                                        // 倒角：燈在下方，所以下緣亮、上緣暗
+    let gr = g.createLinearGradient(0, N, 0, N - B); gr.addColorStop(0, 'rgba(255,238,200,.75)'); gr.addColorStop(1, 'rgba(255,238,200,0)');
+    g.fillStyle = gr; g.fillRect(0, N - B, N, B);
+    gr = g.createLinearGradient(0, 0, 0, B*1.6); gr.addColorStop(0, 'rgba(24,10,4,.6)'); gr.addColorStop(1, 'rgba(24,10,4,0)');
+    g.fillStyle = gr; g.fillRect(0, 0, N, B*1.6);
+    for(const [a, z] of [[0, B], [N, N - B]]){
+      gr = g.createLinearGradient(a, 0, z, 0); gr.addColorStop(0, 'rgba(24,10,4,.34)'); gr.addColorStop(1, 'rgba(24,10,4,0)');
+      g.fillStyle = gr; g.fillRect(Math.min(a, z), 0, B, N);
+    }
+    out.push(s);
+  }
+  return out;
+}
+
+// 牆和桌面的質地跟燈的位置無關，換版面時烤一次；光每幀再疊上去
+function bake(){
+  const W = cv.width, H = cv.height, hz = Math.round(eye(0, 0, 0)[1]);
+  plaster ||= makePlaster(); skins ||= makeSkins();
+  wallTex = mk(W, hz); deskTex = mk(W, H - hz); mask = mk(W/2, hz/2);
+  back = mk(W, H); backKey = '';
+  if(!plaster || !skins || !wallTex || !deskTex || !mask || !back){ wallTex = null; return; }
+
+  const T = Math.round(Math.max(384, sc*12)), w = wallTex.g;
+  for(let y = 0; y < hz; y += T) for(let x = 0; x < W; x += T) w.drawImage(plaster.e, x, y, T, T);
+
+  // 桌面：橫著拼的木板。z 從牆腳走到眼前，線距跟著透視拉開
+  const g = deskTex.g, ys = z => eye(0, 0, z)[1] - hz;
+  const PLANK = 5.2;
+  for(let n = 0; ys(n*PLANK) < H - hz && n < 14; n++){
+    const y0 = ys(n*PLANK), y1 = ys((n + 1)*PLANK), h = y1 - y0;
+    const v = 84 + hash(n, 4, 4, 1)*20;
+    g.fillStyle = `rgb(${v*1.34|0},${v*.84|0},${v*.54|0})`; g.fillRect(0, y0, W, h + 1);
+    for(let i = 0; i < 46; i++){
+      const y = y0 + hash(n, i, 1, 9)*h, a = .05 + hash(n, i, 2, 9)*.17, q = (hash(n, i, 3, 9) - .5)*h*.32;
+      g.strokeStyle = hash(n, i, 4, 9) > .38 ? `rgba(28,12,5,${a})` : `rgba(255,205,140,${a*.6})`;
+      g.lineWidth = Math.max(.7, h*.013*(.4 + hash(n, i, 5, 9)*1.6));
+      const x0 = (hash(n, i, 6, 9)*1.4 - .4)*W, x1 = x0 + W*(.3 + hash(n, i, 7, 9)*.9);
+      g.beginPath(); g.moveTo(x0, y); g.bezierCurveTo(lerp(x0, x1, .3), y + q, lerp(x0, x1, .7), y - q, x1, y + q*.3); g.stroke();
+    }
+    g.fillStyle = 'rgba(12,5,2,.75)'; g.fillRect(0, y0, W, Math.max(1, h*.022));
+    g.fillStyle = 'rgba(255,210,150,.13)'; g.fillRect(0, y0 + Math.max(1, h*.022), W, Math.max(1, h*.018));
+  }
+}
+
+function glow(g, x, y, r, stops){
+  const q = g.createRadialGradient(x, y, 0, x, y, r);
+  for(const [t, c] of stops) q.addColorStop(t, c);
+  g.fillStyle = q; g.fillRect(x - r, y - r, r*2, r*2);
+}
+
+// 影子。離燈愈近的積木半影愈寬：寬度正比於 (1-k)/k，所以按深度分四批糊。
+// 四批先在半解析度的遮罩上聯集起來再壓到牆上，重疊的地方才不會疊黑。
+// 本體畫在遮罩外面，只留 shadowBlur 那一份 —— 不靠 ctx.filter（Safari 沒有）
+function shadows(sn){
+  const g = mask.g, off = mask.w*2, L = sn.lamp, lots = [[], [], [], []];
+  for(const p of sn.list) lots[Math.min(3, Math.floor(((1 - p.k)/p.k - 1)/.7))].push(p);
+  g.clearRect(0, 0, mask.w, mask.h);
+  g.shadowColor = '#000'; g.shadowOffsetX = off; g.fillStyle = '#000';
+  lots.forEach((lot, i) => {
+    if(!lot.length) return;
+    g.shadowBlur = sc*.5*(.16 + .13*i);
+    g.beginPath();
+    for(const p of lot)
+      hull(corners(p).map(v => { const w = cast(L, v[0], v[1], v[2]), e = eye(w[0], w[1], 0); return [e[0]/2 - off, e[1]/2]; }))
+        .forEach((q, j) => j ? g.lineTo(q[0], q[1]) : g.moveTo(q[0], q[1]));
+    g.fill();
+  });
+  g.shadowColor = 'transparent';
+  // 遮罩染成影子色：愈靠燈光中心反光愈多、影子愈暖
+  const c = eye(L.x*.6, base + 1.5, 0);
+  g.globalCompositeOperation = 'source-in';
+  const q = g.createRadialGradient(c[0]/2, c[1]/2, 0, c[0]/2, c[1]/2, sc*10);
+  q.addColorStop(0, '#5a2d18'); q.addColorStop(1, '#2c1610');
+  g.fillStyle = q; g.fillRect(0, 0, mask.w, mask.h);
+  g.globalCompositeOperation = 'source-over';
+}
+
+// 沒有影子的房間：牆的光、灰泥、桌面。只跟燈的位置有關，燈不動就沿用上一張
+function room(L){
+  const key = L.x.toFixed(4) + ',' + L.y.toFixed(4);
+  if(key === backKey) return;
+  backKey = key;
+  const c = back.g, W = back.w, H = back.h, hz = wallTex.h;
+  const c0 = eye(L.x*.6, base + (tall ? 5 : 1.5), 0), R = sc*(tall ? 25 : 29);
+  let g = c.createRadialGradient(c0[0], c0[1], 0, c0[0], c0[1], R);
+  g.addColorStop(0, '#fbe2b4'); g.addColorStop(.3, '#ebc790');
+  g.addColorStop(.62, '#b0824e'); g.addColorStop(1, '#3f2b1c');
+  c.fillStyle = g; c.fillRect(0, 0, W, hz);
+  c.drawImage(wallTex.e, 0, 0);
+
+  // 桌面：木板的本色乘上燈光
+  c.drawImage(deskTex.e, 0, hz);
+  const lp = eye(L.x, 0, L.z), D = sc*(tall ? 17 : 24);
+  c.save();
+  c.beginPath(); c.rect(0, hz, W, H - hz); c.clip();
+  c.globalCompositeOperation = 'multiply';
+  g = c.createRadialGradient(lp[0], lp[1], 0, lp[0], lp[1], D);
+  g.addColorStop(0, '#fff'); g.addColorStop(.28, '#dab492'); g.addColorStop(.65, '#785745'); g.addColorStop(1, '#3a2a22');
+  c.fillStyle = g; c.fillRect(0, hz, W, H - hz);
+  c.globalCompositeOperation = 'source-over';
+  // 漆面的反光：牆的亮在桌面深處拖一片，燈前面拉一道
+  c.save(); c.translate(c0[0], hz); c.scale(1, .16);
+  glow(c, 0, 0, sc*13, [[0, 'rgba(255,214,150,.34)'], [1, 'rgba(255,200,130,0)']]); c.restore();
+  c.save(); c.translate(lp[0], lp[1] - sc*1.2); c.scale(1, .5);
+  glow(c, 0, 0, sc*5.5, [[0, 'rgba(255,206,130,.50)'], [.4, 'rgba(255,180,100,.16)'], [1, 'rgba(255,170,90,0)']]); c.restore();
+  c.restore();
+  g = c.createRadialGradient(W/2, H*.45, Math.min(W, H)*.45, W/2, H*.45, Math.hypot(W, H)*.6);   // 四角收暗
+  g.addColorStop(0, 'rgba(12,5,2,0)'); g.addColorStop(1, 'rgba(12,5,2,.5)');
+  c.fillStyle = g; c.fillRect(0, 0, W, H);
+}
 
 function render(sn){
-  const L = sn.lamp, W = cv.width, H = cv.height;
-  const horizon = eye(0, 0, 0)[1];
+  if(!wallTex) return;
+  const L = sn.lamp, W = cv.width, H = cv.height, hz = wallTex.h;
+  room(L);
+  ctx.drawImage(back.e, 0, 0);
+  // 站在同一點上的積木只畫一塊，不然半透明的影子會疊黑
+  const seen = new Set();
+  sn = { ...sn, list: sn.list.filter(p => { const k = (p.x*50|0) + ',' + (p.y*50|0) + ',' + (p.z*50|0);
+    return !seen.has(k) && seen.add(k); }) };
+  shadows(sn);
+  ctx.globalAlpha = .84; ctx.drawImage(mask.e, 0, 0, W, hz); ctx.globalAlpha = 1;
 
-  // 牆：光從燈的正前方散開
-  const c0 = eye(L.x*.6, base + (tall ? 5 : 1.5), 0), R = sc*(tall ? 25 : 29);
-  let g = ctx.createRadialGradient(c0[0], c0[1], 0, c0[0], c0[1], R);
-  g.addColorStop(0, '#f6dcae'); g.addColorStop(.35, '#e6c18c');
-  g.addColorStop(.7, '#a9804f'); g.addColorStop(1, '#4e3825');
-  ctx.fillStyle = g; ctx.fillRect(0, 0, W, horizon + 1);
-
-  // 影子：所有積木的投影併成一條路徑一次填，重疊的地方才不會疊黑。
-  // 本體畫在畫面外，只留 shadowBlur 那一份 —— 這樣就有半影，又不必靠 ctx.filter（Safari 沒有）
   ctx.save();
-  ctx.beginPath(); ctx.rect(0, 0, W, horizon); ctx.clip();
-  const off = W*2;
-  ctx.shadowColor = 'rgba(48,24,14,.86)';
-  ctx.shadowBlur = sc*.34; ctx.shadowOffsetX = off;
-  ctx.fillStyle = '#000';
-  ctx.beginPath();
-  for(const p of sn.list)
-    poly(hull(corners(p).map(v => { const w = cast(L, v[0], v[1], v[2]), e = eye(w[0], w[1], 0); return [e[0] - off, e[1]]; })));
-  ctx.fill();
-  ctx.restore();
-
-  // 桌面
-  const lp = eye(L.x, 0, L.z);
-  g = ctx.createRadialGradient(lp[0], lp[1], 0, lp[0], lp[1], sc*(tall ? 16 : 25));
-  g.addColorStop(0, '#a5683a'); g.addColorStop(.35, '#6d4227'); g.addColorStop(1, '#22150e');
-  ctx.fillStyle = g; ctx.fillRect(0, horizon, W, H - horizon);
-  g = ctx.createLinearGradient(0, horizon, 0, horizon + sc*.7);   // 牆腳的暗縫
-  g.addColorStop(0, 'rgba(20,10,5,.55)'); g.addColorStop(1, 'rgba(20,10,5,0)');
-  ctx.fillStyle = g; ctx.fillRect(0, horizon, W, sc*.7);
-
-  // 鐵絲。比燈泡細太多，影子全是半影、淡到看不見，所以牆上不畫
-  const order = [...sn.list].sort((a, b) => a.z - b.z);
-  ctx.lineWidth = Math.max(1, sc*.035);
-  ctx.strokeStyle = 'rgba(36,22,15,.5)';
-  ctx.beginPath();
-  for(const p of order){
-    const a = eye(p.x, p.y, p.z), b = eye(p.x, 0, p.z);
-    ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]);
+  ctx.beginPath(); ctx.rect(0, hz, W, H - hz); ctx.clip();
+  // 每根鐵絲在桌上的影子：從腳下背著燈往牆的方向射出去，愈遠愈淡
+  ctx.lineCap = 'butt';
+  for(const p of sn.list){
+    const q = L.z/(L.z - p.z), a = eye(p.x, 0, p.z), b = eye(L.x + (p.x - L.x)*lerp(1, q, .8), 0, p.z*.2);
+    const s = ctx.createLinearGradient(a[0], a[1], b[0], b[1]);
+    s.addColorStop(0, 'rgba(14,5,2,.34)'); s.addColorStop(1, 'rgba(14,5,2,0)');
+    ctx.strokeStyle = s; ctx.lineWidth = sc*.055;
+    ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
+    ctx.fillStyle = 'rgba(12,5,2,.5)';                              // 腳下的接觸陰影
+    ctx.beginPath(); ctx.ellipse(a[0], a[1], sc*.12, sc*.045, 0, 0, Math.PI*2); ctx.fill();
   }
-  ctx.stroke();
+  ctx.restore();
+  const g = ctx.createLinearGradient(0, hz - sc*.25, 0, hz + sc*.7);      // 牆腳的暗縫
+  g.addColorStop(0, 'rgba(20,10,5,0)'); g.addColorStop(.27, 'rgba(16,7,3,.72)'); g.addColorStop(1, 'rgba(20,10,5,0)');
+  ctx.fillStyle = g; ctx.fillRect(0, hz - sc*.25, W, sc*.95);
 
-  // 積木，遠的先畫
+  // 鐵絲：暗的本體，朝燈那一側一條細亮線。影子只剩半影，牆上不畫
+  const order = [...sn.list].sort((a, b) => a.z - b.z), lw = Math.max(1, sc*.045);
+  for(const [col, w, dx] of [['#2b1a11', lw, 0], ['rgba(255,214,150,.55)', lw*.38, lw*.3]]){
+    ctx.strokeStyle = col; ctx.lineWidth = w; ctx.beginPath();
+    for(const p of order){
+      const a = eye(p.x, p.y, p.z), b = eye(p.x, 0, p.z), s = dx*(L.x > p.x ? 1 : -1);
+      ctx.moveTo(a[0] + s, a[1]); ctx.lineTo(b[0] + s, b[1]);
+    }
+    ctx.stroke();
+  }
+
+  // 積木，遠的先畫。亮度照它離燈多遠，側面看燈在哪一邊
   for(const p of order){
-    const q = corners(p).map(v => eye(v[0], v[1], v[2]));
+    const q = corners(p).map(v => eye(v[0], v[1], v[2])), v = 1.18 - .75*p.k;
+    const lx = (L.x - p.x)/(L.z*p.k);                               // 往燈的水平斜率
+    const SH4 = [.30, .42 + lx*1.6, .42 - lx*1.6, .80];
     FACES.forEach((f, i) => {
       const a = q[f[0]], b = q[f[1]], c = q[f[2]];
       if((b[0]-a[0])*(c[1]-a[1]) - (b[1]-a[1])*(c[0]-a[0]) >= 0) return;   // 背面
-      const v = SHADE[i]*(1.12 - .35*p.k);
-      ctx.fillStyle = 'rgb(' + p.b.c.map(n => Math.min(255, n*v) | 0).join(',') + ')';
+      const m = v*Math.max(.2, Math.min(1, SH4[i]));
+      ctx.fillStyle = 'rgb(' + p.b.c.map(n => Math.min(255, n*m) | 0).join(',') + ')';
       ctx.beginPath(); poly(f.map(n => q[n])); ctx.fill();
     });
+    const s = skins[p.b.skin], N = s.w;                             // 正面：q3 左上、q2 右上、q0 左下
+    ctx.save();
+    ctx.transform((q[2][0]-q[3][0])/N, (q[2][1]-q[3][1])/N, (q[0][0]-q[3][0])/N, (q[0][1]-q[3][1])/N, q[3][0], q[3][1]);
+    ctx.drawImage(s.e, 0, 0);
+    ctx.fillStyle = v > 1 ? `rgba(255,226,170,${(v - 1)*.8})` : `rgba(26,10,4,${(1 - v)*1.1})`;
+    ctx.fillRect(0, 0, N, N);
+    ctx.restore();
   }
+  lampAt(sn);
+}
 
-  // 軌道和燈。燈背對我們，只看得到燈罩的背面和漏出來的一圈光
-  const r0 = eye(-LD/2 - 2, 0, LZ), r1 = eye(LD/2 + 2, 0, LZ), b = eye(L.x, L.y, L.z), u = sc*1.43;
-  ctx.lineCap = 'round';
-  ctx.strokeStyle = '#1c110b'; ctx.lineWidth = u*.2;
-  ctx.beginPath(); ctx.moveTo(r0[0], r0[1]); ctx.lineTo(r1[0], r1[1]); ctx.stroke();
-  g = ctx.createRadialGradient(b[0], b[1], 0, b[0], b[1], u*2.4);
-  g.addColorStop(0, 'rgba(255,222,150,.9)'); g.addColorStop(.3, 'rgba(255,196,110,.34)'); g.addColorStop(1, 'rgba(255,180,90,0)');
-  ctx.fillStyle = g; ctx.fillRect(b[0] - u*2.4, b[1] - u*2.4, u*4.8, u*4.8);
-  ctx.lineWidth = u*.13;
-  ctx.beginPath(); ctx.moveTo(lp[0], lp[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
-  ctx.fillStyle = '#2a1a11';
-  ctx.beginPath(); ctx.arc(b[0], b[1], u*.52, 0, Math.PI*2); ctx.fill();
-  ctx.strokeStyle = '#ffdf9c'; ctx.lineWidth = u*.07;
-  ctx.beginPath(); ctx.arc(b[0], b[1], u*.52, 0, Math.PI*2); ctx.stroke();
+// 小檯燈，從背後看：黃銅軌道、滑座、燈桿、琺瑯燈罩。滑的時候燈罩會往後仰一點
+function lampAt(sn){
+  const L = sn.lamp, u = sc*1.43, b = eye(L.x, L.y, L.z), lp = eye(L.x, 0, L.z);
+  const r0 = eye(-LD/2 - 2, 0, L.z), r1 = eye(LD/2 + 2, 0, L.z);
+  const brass = (y, h) => { const g = ctx.createLinearGradient(0, y - h, 0, y + h);
+    g.addColorStop(0, '#f0c67a'); g.addColorStop(.35, '#a8742f'); g.addColorStop(1, '#3a210d'); return g; };
+  const pill = (x, y, w, h) => { const r = Math.min(w, h);
+    ctx.beginPath(); ctx.moveTo(x - w + r, y - h); ctx.arcTo(x + w, y - h, x + w, y + h, r); ctx.arcTo(x + w, y + h, x - w, y + h, r);
+    ctx.arcTo(x - w, y + h, x - w, y - h, r); ctx.arcTo(x - w, y - h, x + w, y - h, r); ctx.closePath(); ctx.fill(); };
+
+  const cx = (r0[0] + r1[0])/2, half = (r1[0] - r0[0])/2;
+  ctx.fillStyle = 'rgba(10,4,1,.55)'; pill(cx, lp[1] + u*.17, half + u*.1, u*.08);
+  ctx.fillStyle = brass(lp[1], u*.075); pill(cx, lp[1], half, u*.075);
+  for(const x of [r0[0], r1[0]]){ ctx.fillStyle = brass(lp[1], u*.17); pill(x, lp[1], u*.1, u*.17); }
+
+  glow(ctx, b[0], b[1], u*3.4, [[0, 'rgba(255,226,160,.95)'], [.17, 'rgba(255,206,124,.6)'], [.4, 'rgba(255,180,92,.17)'], [1, 'rgba(255,170,80,0)']]);
+
+  ctx.fillStyle = '#2a170b'; pill(lp[0], lp[1] - u*.04, u*.4, u*.17);
+  ctx.fillStyle = brass(lp[1] - u*.1, u*.05); pill(lp[0], lp[1] - u*.15, u*.33, u*.035);
+  let g = ctx.createLinearGradient(lp[0] - u*.07, 0, lp[0] + u*.07, 0);
+  g.addColorStop(0, '#3a210d'); g.addColorStop(.4, '#d9a552'); g.addColorStop(1, '#3a210d');
+  ctx.fillStyle = g; ctx.fillRect(lp[0] - u*.07, b[1], u*.14, lp[1] - u*.15 - b[1]);
+
+  const lean = sn.swinging ? Math.sin(Math.PI*2*clamp(sn.s/T_SWING))*.2 : 0;
+  ctx.save(); ctx.translate(b[0], b[1]); ctx.rotate(lean);
+  const r = u*.6;
+  ctx.fillStyle = '#ffe9b0'; ctx.beginPath(); ctx.arc(0, 0, r*1.07, 0, Math.PI*2); ctx.fill();      // 罩口漏出來的一圈
+  g = ctx.createRadialGradient(-r*.32, -r*.42, r*.05, 0, 0, r);
+  g.addColorStop(0, '#4f8278'); g.addColorStop(.4, '#24504a'); g.addColorStop(.85, '#0f2a27'); g.addColorStop(1, '#173a35');
+  ctx.fillStyle = g; ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI*2); ctx.fill();
+  ctx.strokeStyle = 'rgba(0,0,0,.3)'; ctx.lineWidth = r*.04;
+  ctx.beginPath(); ctx.arc(0, 0, r*.62, 0, Math.PI*2); ctx.stroke();
+  ctx.strokeStyle = '#ffd486'; ctx.lineWidth = r*.075; ctx.lineCap = 'round';                       // 散熱孔
+  for(let i = 0; i < 8; i++){ const a = i*Math.PI/4 + .39;
+    ctx.beginPath(); ctx.arc(0, 0, r*.46, a - .17, a + .17); ctx.stroke(); }
+  g = ctx.createRadialGradient(-r*.07, -r*.09, 0, 0, 0, r*.22);
+  g.addColorStop(0, '#ffdf9b'); g.addColorStop(.5, '#b07a33'); g.addColorStop(1, '#4a2a10');
+  ctx.fillStyle = g; ctx.beginPath(); ctx.arc(0, 0, r*.2, 0, Math.PI*2); ctx.fill();
+  ctx.strokeStyle = 'rgba(214,240,228,.4)'; ctx.lineWidth = r*.07;                                   // 琺瑯的高光
+  ctx.beginPath(); ctx.arc(0, 0, r*.8, Math.PI*1.12, Math.PI*1.45); ctx.stroke();
+  ctx.restore();
 }
 
 // ── 主迴圈 ──────────────────────────────────────────────────────
